@@ -18,11 +18,21 @@ NC='\033[0m' # No Color
 BOLD='\033[1m'
 
 # Configuration (set by user input)
-TIER=3
 ACCESS_MODEL="hybrid"
 DOMAIN=""
 TAILNET_URL=""
 EMAIL=""
+
+# Module selection (true/false)
+MOD_CORE=true       # Core: ogit + gitraf CLI (always enabled)
+MOD_WEB=true        # Web interface (gitraf-server)
+MOD_LFS=false       # Git LFS support
+MOD_PAGES=false     # Static site hosting
+MOD_BACKUP=false    # Backup to S3/R2
+MOD_MIRROR=false    # GitHub mirroring
+
+# Deployment mode
+DEPLOY_MODE="systemd"  # systemd or k8s
 
 # Rate limiting defaults
 RATE_LIMIT_GENERAL="10r/s"
@@ -119,35 +129,103 @@ check_prerequisites() {
 
 select_components() {
     echo ""
-    echo -e "${CYAN}Select components to install:${NC}"
+    echo -e "${CYAN}Select installation preset:${NC}"
     echo ""
-    echo "  [1] ${BOLD}Core${NC} (ogit + gitraf CLI)"
+    echo "  [1] ${BOLD}Minimal${NC} - Core git server only"
     echo "      - Git repository hosting via SSH"
-    echo "      - Command-line management tool"
-    echo "      - Requires: Tailscale"
+    echo "      - gitraf CLI tool"
     echo ""
-    echo "  [2] ${BOLD}Core + Web Interface${NC}"
+    echo "  [2] ${BOLD}Standard${NC} - Core + Web interface"
     echo "      - Everything in (1) plus:"
     echo "      - Web-based repository browser"
-    echo "      - Git LFS support"
     echo ""
-    echo "  [3] ${BOLD}Full Stack${NC} (recommended)"
+    echo "  [3] ${BOLD}Full${NC} - All modules (recommended)"
     echo "      - Everything in (2) plus:"
-    echo "      - Static site hosting ({repo}.yourdomain.com)"
-    echo "      - Build support (npm, etc.)"
+    echo "      - Git LFS, Pages, Backup, Mirror modules"
+    echo ""
+    echo "  [4] ${BOLD}Custom${NC} - Select individual modules"
     echo ""
 
     while true; do
-        read -p "Enter choice [1-3] (default: 3): " choice
+        read -p "Enter choice [1-4] (default: 3): " choice
         choice=${choice:-3}
-        if [[ "$choice" =~ ^[1-3]$ ]]; then
-            TIER=$choice
-            break
-        fi
-        echo "Invalid choice. Please enter 1, 2, or 3."
+        case "$choice" in
+            1)
+                MOD_CORE=true
+                MOD_WEB=false
+                MOD_LFS=false
+                MOD_PAGES=false
+                MOD_BACKUP=false
+                MOD_MIRROR=false
+                break
+                ;;
+            2)
+                MOD_CORE=true
+                MOD_WEB=true
+                MOD_LFS=false
+                MOD_PAGES=false
+                MOD_BACKUP=false
+                MOD_MIRROR=false
+                break
+                ;;
+            3)
+                MOD_CORE=true
+                MOD_WEB=true
+                MOD_LFS=true
+                MOD_PAGES=true
+                MOD_BACKUP=true
+                MOD_MIRROR=true
+                break
+                ;;
+            4)
+                select_modules_custom
+                break
+                ;;
+            *)
+                echo "Invalid choice. Please enter 1-4."
+                ;;
+        esac
     done
 
-    log_success "Selected: Tier $TIER"
+    print_selected_modules
+}
+
+select_modules_custom() {
+    echo ""
+    echo -e "${CYAN}Select individual modules:${NC}"
+    echo "(Core: ogit + CLI is always enabled)"
+    echo ""
+
+    read -p "Enable Web Interface? [Y/n]: " -n 1 -r
+    echo
+    [[ ! $REPLY =~ ^[Nn]$ ]] && MOD_WEB=true || MOD_WEB=false
+
+    read -p "Enable Git LFS? [y/N]: " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && MOD_LFS=true || MOD_LFS=false
+
+    read -p "Enable Pages (static site hosting)? [y/N]: " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && MOD_PAGES=true || MOD_PAGES=false
+
+    read -p "Enable Backup (S3/R2)? [y/N]: " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && MOD_BACKUP=true || MOD_BACKUP=false
+
+    read -p "Enable Mirror (GitHub sync)? [y/N]: " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && MOD_MIRROR=true || MOD_MIRROR=false
+}
+
+print_selected_modules() {
+    echo ""
+    log_success "Selected modules:"
+    echo "  - Core (ogit + CLI): enabled"
+    [[ "$MOD_WEB" == "true" ]] && echo "  - Web Interface: enabled" || echo "  - Web Interface: disabled"
+    [[ "$MOD_LFS" == "true" ]] && echo "  - LFS: enabled" || echo "  - LFS: disabled"
+    [[ "$MOD_PAGES" == "true" ]] && echo "  - Pages: enabled" || echo "  - Pages: disabled"
+    [[ "$MOD_BACKUP" == "true" ]] && echo "  - Backup: enabled" || echo "  - Backup: disabled"
+    [[ "$MOD_MIRROR" == "true" ]] && echo "  - Mirror: enabled" || echo "  - Mirror: disabled"
 }
 
 select_access_model() {
@@ -349,7 +427,7 @@ EOFPROXY
 }
 
 install_gitraf_server() {
-    if [[ $TIER -lt 2 ]]; then
+    if [[ "$MOD_WEB" != "true" ]]; then
         return
     fi
 
@@ -448,7 +526,7 @@ EOF
 }
 
 install_pages() {
-    if [[ $TIER -lt 3 ]]; then
+    if [[ "$MOD_PAGES" != "true" ]]; then
         return
     fi
 
@@ -539,6 +617,62 @@ EOFHOOK
     chown git:git "$OGIT_DIR/hooks/post-receive-pages"
 
     log_success "gitraf-pages configured"
+}
+
+install_lfs() {
+    if [[ "$MOD_LFS" != "true" ]]; then
+        return
+    fi
+
+    log_info "Setting up Git LFS module..."
+
+    # LFS requires S3-compatible storage configuration
+    # This will be configured via gitraf-server's admin interface
+    # The actual LFS batch API is handled by gitraf-server
+
+    # Create LFS storage directory for local fallback
+    mkdir -p "$OGIT_DIR/lfs-objects"
+    chown git:git "$OGIT_DIR/lfs-objects"
+
+    log_success "Git LFS module configured"
+    log_warn "Configure S3/R2 credentials in gitraf-server admin for LFS storage"
+}
+
+install_backup() {
+    if [[ "$MOD_BACKUP" != "true" ]]; then
+        return
+    fi
+
+    log_info "Setting up Backup module..."
+
+    # Backup requires S3-compatible storage configuration
+    # This will be configured via gitraf-server's admin interface
+    # Backup can be triggered manually or scheduled via cron
+
+    # Create backup directory for metadata
+    mkdir -p "$OGIT_DIR/backup-meta"
+    chown git:git "$OGIT_DIR/backup-meta"
+
+    log_success "Backup module configured"
+    log_warn "Configure S3/R2 credentials in gitraf-server admin for backups"
+}
+
+install_mirror() {
+    if [[ "$MOD_MIRROR" != "true" ]]; then
+        return
+    fi
+
+    log_info "Setting up Mirror module..."
+
+    # Mirror requires GitHub token configuration
+    # This will be configured via gitraf-server's admin interface
+
+    # Create mirror config directory
+    mkdir -p "$OGIT_DIR/mirror-config"
+    chown git:git "$OGIT_DIR/mirror-config"
+
+    log_success "Mirror module configured"
+    log_warn "Configure GitHub token in gitraf-server admin for mirroring"
 }
 
 configure_nginx() {
@@ -683,8 +817,8 @@ server {
 }
 EOF
 
-    # Add pages config if tier 3
-    if [[ $TIER -ge 3 ]]; then
+    # Add pages config if pages module enabled
+    if [[ "$MOD_PAGES" == "true" ]]; then
         cat >> /etc/nginx/sites-available/gitraf << EOF
 
 # Wildcard for pages (requires wildcard SSL cert)
@@ -749,7 +883,7 @@ configure_ssl() {
 
     log_success "SSL certificates configured"
 
-    if [[ $TIER -ge 3 ]]; then
+    if [[ "$MOD_PAGES" == "true" ]]; then
         echo ""
         log_warn "For pages hosting, you need a wildcard certificate."
         log_warn "Run: certbot certonly --manual --preferred-challenges dns -d \"*.$DOMAIN\""
@@ -785,11 +919,13 @@ print_summary() {
     echo -e "${GREEN}                    INSTALLATION COMPLETE                        ${NC}"
     echo -e "${GREEN}════════════════════════════════════════════════════════════════${NC}"
     echo ""
-    echo -e "${BOLD}Components installed:${NC}"
-    echo "  - ogit (git server)"
-    echo "  - gitraf CLI"
-    [[ $TIER -ge 2 ]] && echo "  - gitraf-server (web interface)"
-    [[ $TIER -ge 3 ]] && echo "  - gitraf-pages (static hosting)"
+    echo -e "${BOLD}Modules installed:${NC}"
+    echo "  - Core (ogit + gitraf CLI)"
+    [[ "$MOD_WEB" == "true" ]] && echo "  - Web Interface (gitraf-server)"
+    [[ "$MOD_LFS" == "true" ]] && echo "  - Git LFS"
+    [[ "$MOD_PAGES" == "true" ]] && echo "  - Pages (static hosting)"
+    [[ "$MOD_BACKUP" == "true" ]] && echo "  - Backup (S3/R2)"
+    [[ "$MOD_MIRROR" == "true" ]] && echo "  - Mirror (GitHub sync)"
     echo ""
     echo -e "${BOLD}Access URLs:${NC}"
     [[ -n "$DOMAIN" ]] && echo "  - Web: https://$DOMAIN"
@@ -809,7 +945,7 @@ print_summary() {
     fi
     echo "  3. Create your first repo: gitraf create myrepo"
     echo ""
-    if [[ $TIER -ge 3 ]]; then
+    if [[ "$MOD_PAGES" == "true" ]]; then
         echo -e "${YELLOW}Note: For pages hosting with wildcard domains, obtain a wildcard SSL cert:${NC}"
         echo "  certbot certonly --manual --preferred-challenges dns -d \"*.$DOMAIN\""
         echo ""
@@ -839,6 +975,9 @@ main() {
     install_ssh_proxy
     install_gitraf_server
     install_pages
+    install_lfs
+    install_backup
+    install_mirror
     configure_nginx
     configure_ssl
     install_gitraf_cli
